@@ -39,11 +39,14 @@
 		cursor:pointer;
 	';
 
-        d.innerHTML = '
-		<div style="color:#f55;font-weight:bold;margin-bottom:5px;">Ошибка</div>
-		<div>Это не страница поиска.<br>
-		Параметры не найдены.</div>
-	';
+        /* elements, not innerHTML: pages with Trusted Types (LinkedIn, Google) strip or reject HTML strings */
+        const title = document.createElement('div');
+        title.style.cssText = 'color:#f55;font-weight:bold;margin-bottom:5px;';
+        title.textContent = 'Ошибка';
+        const text = document.createElement('div');
+        text.style.whiteSpace = 'pre-line';
+        text.textContent = 'Это не страница поиска.\nПараметры не найдены.';
+        d.append(title, text);
         document.body.appendChild(d);
         
         const remove = () => {
