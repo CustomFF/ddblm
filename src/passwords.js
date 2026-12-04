@@ -22,7 +22,14 @@
         document.body.appendChild(d);
         setTimeout(() => d.remove(), 3000);
     } else {
-        d.innerHTML = '<div style="margin-bottom:8px;color:#888;font-size:11px;text-transform:uppercase;letter-spacing:1px;border-bottom:1px solid #444;padding-bottom:5px;">Найденные пароли</div>' + p.join('<br>');
+        /* elements, not innerHTML: pages with Trusted Types (LinkedIn, Google) strip or reject HTML strings, and a password is text, not markup */
+        const title = document.createElement('div');
+        title.style.cssText = 'margin-bottom:8px;color:#888;font-size:11px;text-transform:uppercase;letter-spacing:1px;border-bottom:1px solid #444;padding-bottom:5px;';
+        title.textContent = 'Найденные пароли';
+        const list = document.createElement('div');
+        list.style.whiteSpace = 'pre-line';
+        list.textContent = p.join('\n');
+        d.append(title, list);
         document.body.appendChild(d);
         let t = setTimeout(() => {
             if (d.parentElement) d.remove();
