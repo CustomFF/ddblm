@@ -4,55 +4,37 @@
 // @icon: selectunlock.svg
 
 (function() {
-    const H = '__FINAL_DIS_TOGGLE';
-    const T = 'disabled';
+    const KEY = '__FINAL_DIS_TOGGLE';
 
-    function U() {
-        document.removeEventListener('click', window[H], true);
-        document.body.style.cursor = 'default';
-        delete window[H];
-    }
-    if (window[H]) {
-        U();
+    /* the second press switches the mode off */
+    if (window[KEY]) {
+        document.removeEventListener('click', window[KEY].onClick, true);
+        document.body.style.cursor = window[KEY].cursor;
+        delete window[KEY];
         return;
     }
 
-    function A(e) {
+    /* the disabled element is the clicked one, one of its 4 nearest ancestors, or a sibling */
+    const findDisabled = el => {
+        for (let cur = el, i = 0; i < 5 && cur && cur !== document.body; i++, cur = cur.parentElement) {
+            if (cur.hasAttribute('disabled')) return cur;
+        }
+        return el.parentElement && [...el.parentElement.children].find(c => c.hasAttribute('disabled'));
+    };
+
+    const onClick = e => {
         e.preventDefault();
         e.stopPropagation();
-        let el = e.target;
-        let current = el;
-        let targetElement = null;
-        let found = false;
-        let parent = el.parentElement;
-        for (let i = 0; i < 5; i++) {
-            if (!current || current === document.body) break;
-            if (current.hasAttribute(T)) {
-                targetElement = current;
-                found = true;
-                break;
-            }
-            current = current.parentElement;
-        }
-        if (!found && parent && parent.children) {
-            for (let i = 0; i < parent.children.length; i++) {
-                let child = parent.children[i];
-                if (child.hasAttribute(T)) {
-                    targetElement = child;
-                    found = true;
-                    break;
-                }
-            }
-        }
-        if (found) {
-            targetElement.removeAttribute(T);
-            targetElement.style.outline = '4px solid #FF4500';
-            setTimeout(() => {
-                targetElement.style.outline = 'none';
-            }, 400);
-        }
-    }
-    window[H] = A;
+        const target = findDisabled(e.target);
+        if (!target) return;
+        target.removeAttribute('disabled');
+        target.style.outline = '4px solid #FF4500';
+        setTimeout(() => {
+            target.style.outline = 'none';
+        }, 400);
+    };
+
+    window[KEY] = { onClick, cursor: document.body.style.cursor };
     document.body.style.cursor = 'crosshair';
-    document.addEventListener('click', A, true);
+    document.addEventListener('click', onClick, true);
 })();

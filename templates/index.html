@@ -130,6 +130,7 @@
             box-sizing: border-box;
         }
         .token-input:focus { border-color: var(--accent); }
+        .token-input.invalid { border-color: #d33; }
         .token-input::placeholder { color: #555; }
         .token-desc {
             display: block;
@@ -189,8 +190,6 @@
 
         /* SYNTAX */
         .syn-sel { color: #d7ba7d; }
-        .syn-prop { color: #9cdcfe; }
-        .syn-val { color: #ce9178; }
         .syn-imp { color: #c586c0; }
         .syn-com { color: #6a9955; }
         .syn-url { color: #569cd6; }
@@ -280,7 +279,8 @@
     }
 
     // Token input: inject API token into bookmarklet href before dragging.
-    // Dragging is blocked until a token is entered.
+    // Dragging is blocked until a valid token is entered: the characters
+    // are limited so that the token can be found again in the bookmark.
     document.querySelectorAll('.token-input').forEach(input => {
         const card = input.closest('.card');
         const link = card.querySelector('.bookmarklet-link');
@@ -291,7 +291,9 @@
         const update = () => {
             const token = input.value.trim();
             const orig = link.dataset.originalHref;
-            if (token) {
+            const valid = /^[A-Za-z0-9._~-]+$/.test(token);
+            input.classList.toggle('invalid', !!token && !valid);
+            if (valid) {
                 link.setAttribute('href',
                     orig.split(placeholder).join(token));
                 link.classList.remove('locked');

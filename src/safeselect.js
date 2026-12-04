@@ -2,6 +2,7 @@
 // @desc: Отключает ссылки, позволяя выделять текст на них
 // @desc-en: Disable links to allow selecting text over them
 // @icon: select_mode.svg
+// @use: panel, fade
 
 (function() {
     if (window._safeSelectMode) {
@@ -10,23 +11,12 @@
         return;
     }
 
-    /* elements, not innerHTML: pages with Trusted Types (LinkedIn, Google) strip or reject HTML strings */
-    const box = (css, text) => { const e = document.createElement('div'); e.style.cssText = css; e.textContent = text; return e; };
-
     const showNotif = (title, color, text) => {
         let d = document.createElement('div');
-        d.style.cssText = 'position:fixed;top:15px;left:15px;z-index:2147483647;background:rgba(30,30,30,0.95);color:#fff;padding:15px;border-radius:6px;font-family:monospace;font-size:13px;box-shadow:0 4px 15px rgba(0,0,0,0.5);border:1px solid #444;text-align:left;cursor:pointer;min-width:180px;';
+        d.style.cssText = PANEL_CSS + 'text-align:left;cursor:pointer;min-width:180px;';
         d.append(box(`color:${color};font-weight:bold;margin-bottom:5px;`, title), box('white-space:pre-line;', text));
         document.body.appendChild(d);
-        const remove = () => {
-            d.style.transition = "opacity 0.5s";
-            d.style.opacity = "0";
-            setTimeout(() => {
-                if (d.parentElement) d.remove();
-            }, 500);
-        };
-        setTimeout(remove, 2000);
-        d.onclick = remove;
+        fadeAfter(d, 2000);
     };
 
     const indicator = document.createElement('div');

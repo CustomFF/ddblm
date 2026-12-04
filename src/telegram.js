@@ -4,28 +4,22 @@
 // @icon: tlg_share.svg
 
 (function() {
-    var delay = 5000;
-    var bt3 = '```';
-    var sel = window.getSelection().toString();
-    var url, textPart = '';
+    const sel = window.getSelection().toString();
+    /* Telegram posts the url, a line break, then the text. For a selection the "url" is ``` and
+       the text ends with ```, so that the selection arrives as a code block */
+    const fence = '```';
+    const tgUrl = 'https://t.me/share/url?url=' + (sel
+        ? fence + '&text=' + encodeURIComponent(sel + '\n') + fence
+        : encodeURIComponent(window.location.href));
 
-    if (sel) {
-        url = bt3;
-        textPart = '&text=' + encodeURIComponent(sel + '\n') + bt3;
-    } else {
-        url = encodeURIComponent(window.location.href);
-    }
-
-    var tgUrl = 'https://t.me/share/url?url=' + url + textPart;
-
-    var win = window.open('', '_blank');
-    if (win) {
-        win.opener = null;
-        win.location.href = tgUrl;
-        setTimeout(function() {
-            try {
-                win.close();
-            } catch (e) {}
-        }, delay);
-    }
+    const win = window.open('', '_blank');
+    if (!win) return;
+    win.opener = null;
+    win.location.href = tgUrl;
+    /* the tab only hands the link over to the Telegram app */
+    setTimeout(() => {
+        try {
+            win.close();
+        } catch (e) {}
+    }, 5000);
 })();

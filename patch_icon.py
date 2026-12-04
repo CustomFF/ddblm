@@ -13,9 +13,9 @@ patch_icon.py — Патчер SVG-иконок для Firefox под оформ
 5. Очищает временные инлайн-стили заливок и прозрачностей из Inkscape.
 
 Использование:
-  ./scratch/patch_icon.py icon.svg
-  ./scratch/patch_icon.py bookmarklets/icons/*.svg
-  ./scratch/patch_icon.py --size 24 icon.svg
+  ./patch_icon.py icon.svg
+  ./patch_icon.py icons/*.svg
+  ./patch_icon.py --size 24 icon.svg
 """
 
 import argparse
@@ -54,6 +54,13 @@ line, [stroke] {
 </style>"""
 
 
+def is_theme_fill(val: str) -> bool:
+    """Заливка, которую задаёт тема: чёрный/белый, context-fill, currentColor (но не none)."""
+    val = val.strip().lower()
+    return val != 'none' and bool(
+        COLOR_RE.search(val) or val.startswith('context-fill') or val == 'currentcolor')
+
+
 def patch_svg_content(content: str, size: int = 24) -> str:
     # 1. Поиск открывающего тега <svg ...>
     svg_tag_match = re.search(r'(<svg\b[^>]*>)', content, re.IGNORECASE | re.DOTALL)
@@ -67,22 +74,13 @@ def patch_svg_content(content: str, size: int = 24) -> str:
     new_svg_tag = re.sub(r'\s*\bfill="[^"]*"', '', svg_tag)
     new_svg_tag = re.sub(r'\s*\bfill-opacity="[^"]*"', '', new_svg_tag)
 
-    # width & height
-    if re.search(r'\bwidth="[^"]*"', new_svg_tag):
-        new_svg_tag = re.sub(r'\bwidth="[^"]*"', f'width="{size}"', new_svg_tag)
-    else:
-        new_svg_tag = new_svg_tag[:-1] + f' width="{size}">'
-
-    if re.search(r'\bheight="[^"]*"', new_svg_tag):
-        new_svg_tag = re.sub(r'\bheight="[^"]*"', f'height="{size}"', new_svg_tag)
-    else:
-        new_svg_tag = new_svg_tag[:-1] + f' height="{size}">'
-
-    # viewBox
-    if re.search(r'\bviewBox="[^"]*"', new_svg_tag, re.IGNORECASE):
-        new_svg_tag = re.sub(r'\bviewBox="[^"]*"', f'viewBox="0 0 {size} {size}"', new_svg_tag, flags=re.IGNORECASE)
-    else:
-        new_svg_tag = new_svg_tag[:-1] + f' viewBox="0 0 {size} {size}">'
+    # width, height и viewBox: заменить или дописать
+    for attr, val in (('width', size), ('height', size), ('viewBox', f'0 0 {size} {size}')):
+        attr_re = re.compile(rf'\b{attr}="[^"]*"', re.IGNORECASE)
+        if attr_re.search(new_svg_tag):
+            new_svg_tag = attr_re.sub(f'{attr}="{val}"', new_svg_tag)
+        else:
+            new_svg_tag = new_svg_tag[:-1] + f' {attr}="{val}">'
 
     content = content[:svg_tag_match.start()] + new_svg_tag + content[svg_tag_match.end():]
 
@@ -98,12 +96,7 @@ def patch_svg_content(content: str, size: int = 24) -> str:
     # 5. Замена жестко заданных цветов в атрибутах и style="..."
     # 5.1. Атрибут fill="..."
     def clean_fill_attr(match):
-        val = match.group(1).strip()
-        if val.lower() == 'none':
-            return match.group(0)
-        if COLOR_RE.search(val) or val.startswith('context-fill') or val == 'currentColor':
-            return ''
-        return match.group(0)
+        return '' if is_theme_fill(match.group(1)) else match.group(0)
 
     content = re.sub(r'\s*\bfill="([^"]*)"', clean_fill_attr, content)
 
@@ -131,11 +124,7 @@ def patch_svg_content(content: str, size: int = 24) -> str:
             val_l = val.lower()
 
             if prop_l == 'fill':
-                if val_l == 'none':
-                    new_decls.append(f"{prop}:{val}")
-                elif COLOR_RE.search(val) or val_l.startswith('context-fill') or val_l == 'currentcolor':
-                    continue
-                else:
+                if not is_theme_fill(val):
                     new_decls.append(f"{prop}:{val}")
                 continue
 
@@ -198,14 +187,8 @@ def main():
 
     args = parser.parse_args()
 
-    for pattern in args.files:
-        p = Path(pattern)
-        if p.is_file():
-            process_file(p, size=args.size, dry_run=args.dry_run)
-        else:
-            matches = list(Path('.').glob(pattern)) if '*' in pattern else [p]
-            for m in matches:
-                process_file(m, size=args.size, dry_run=args.dry_run)
+    for path in args.files:
+        process_file(Path(path), size=args.size, dry_run=args.dry_run)
 
 
 if __name__ == "__main__":

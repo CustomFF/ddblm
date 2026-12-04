@@ -49,6 +49,7 @@
 
 ```
 src/          Исходники букмарклетов
+src/lib/      Общие куски кода для букмарклетов (`@use`)
 icons/        SVG-иконки (24×24, адаптивные к теме)
 templates/    Шаблоны для новых букмарклетов
 docs/         Результат сборки (GitHub Pages)
@@ -66,7 +67,9 @@ blm           CLI
 // @icon: copy_element_text.svg
 ```
 
-Опциональные поля: `@token`, `@token-desc`, `@token-desc-en`, `@token-link`.
+Опциональные поля: `@use`, `@token`, `@token-desc`, `@token-desc-en`, `@token-link`.
+
+`@use: panel, fade` при сборке ставит перед кодом названные куски из `src/lib/`.
 
 `@desc` — русское описание, `@desc-en` — английское. Если `@desc-en` нет, `@desc` используется для обоих языков.
 
@@ -75,7 +78,7 @@ blm           CLI
 Требуется Python 3.8+. Других зависимостей нет.
 
 ```bash
-./blm build            # src/*.js → docs/index.html + docs/blm_panel.css
+./blm build            # src/*.js → docs/index.html + docs/blm_panel.css + docs/blm_bookmarklets.json
 ./blm list             # список букмарклетов
 ./blm add <name>       # новый букмарклет из шаблона
 ./blm edit <name>      # открыть в $EDITOR
@@ -86,6 +89,12 @@ blm           CLI
 ./blm put -m "msg"     # build + commit + push
 ```
 
+Сборка останавливается на ошибке в исходнике: неизвестное или пропущенное поле метаданных, нет иконки, незакрытая строка. Если установлен `node`, собранный код ещё и проверяется на синтаксис.
+
+`put` коммитит изменения отслеживаемых файлов и новые файлы в `src/`, `icons/`, `docs/` и `templates/`.
+
+Полный формат букмарклета и файла `docs/blm_bookmarklets.json`, по которому другие программы обновляют закладки, описан в [SPEC.md](SPEC.md).
+
 ### Конфиг
 
 `~/.config/blm/config.json`:
@@ -94,12 +103,10 @@ blm           CLI
 |---|---|
 | `ff_profile` | Путь к профилю Firefox |
 | `editor` | Редактор для `blm edit` |
-| `author` | Имя автора для новых букмарклетов |
 
 ### Отдельные утилиты
 
 - `patch_icon.py`: адаптирует SVG из Inkscape под светлую/тёмную тему Firefox
-- `firefox_rdp_proxy.py`: прокси для Firefox Remote Debugging Protocol
 
 ## Лицензия
 

@@ -4,7 +4,7 @@
 Builds bookmarklet gallery (HTML) and Firefox userChrome.css from JS sources.
 
 Commands:
-  build        Build index.html + blm_panel.css
+  build        Build index.html + blm_panel.css + blm_bookmarklets.json
   list         List all bookmarklets
   add <name>   Create new bookmarklet from template
   edit <name>  Edit bookmarklet source
@@ -34,6 +34,7 @@ ROOT = Path(__file__).parent.resolve()
 SRC_DIR = ROOT / 'src'
 ICON_DIR = ROOT / 'icons'
 DOCS_DIR = ROOT / 'docs'
+LIB_DIR = SRC_DIR / 'lib'
 TEMPLATES_DIR = ROOT / 'templates'
 
 CONFIG_DIR = Path.home() / '.config' / 'blm'
@@ -41,12 +42,24 @@ CONFIG_FILE = CONFIG_DIR / 'config.json'
 
 CSS_FILENAME = 'blm_panel.css'
 CSS_BUILD_PATH = DOCS_DIR / CSS_FILENAME
+JSON_BUILD_PATH = DOCS_DIR / 'blm_bookmarklets.json'
+HTML_BUILD_PATH = DOCS_DIR / 'index.html'
+
+# Limits and shapes of a bookmarklet, see SPEC.md
+URL_MAX = 32768
+ID_RE = re.compile(r'[a-z0-9-]+')
+PLACEHOLDER_RE = re.compile(r'__[A-Z0-9_]+__')
+STAMP_RE = r'(\d{14}) \(([0-9a-f]{12})\)'
 
 DEFAULTS = {
     "editor": os.environ.get("EDITOR", "nano"),
-    "author": os.environ.get("USER", "Anonymous"),
     "ff_profile": "",
 }
+
+def fail(msg):
+    print(f"Error: {msg}", file=sys.stderr)
+    sys.exit(1)
+
 
 # ─── Config ──────────────────────────────────────────────────────────────────
 
@@ -116,12 +129,11 @@ def _read_string(code, i, quote):
             i += 2
             continue
         if c == quote:
-            i += 1
-            break
+            return code[start:i + 1], i + 1
         if c == '\n':
-            break  # Unterminated string — bail
+            break
         i += 1
-    return code[start:i], i
+    raise ValueError(f"string without its closing quote: {code[start:i][:40]}")
 
 
 def _read_template(code, i):
@@ -200,11 +212,11 @@ def _read_regex(code, i):
             i += 1
             while i < n and code[i].isalpha():
                 i += 1  # flags
-            break
+            return code[start:i], i
         elif c == '\n':
-            break  # Invalid regex — bail
+            break
         i += 1
-    return code[start:i], i
+    raise ValueError(f"regular expression without its closing /: {code[start:i][:40]}")
 
 
 def _is_regex_context(prev_type, prev_text):
@@ -277,8 +289,9 @@ def _tokenize(code):
             prev_text = text
             continue
 
-        # Regex or division
-        if c == '/' and _is_regex_context(prev_type, prev_text):
+        # Regex or division. After `++` and `--` it is a division: `i++ / 2`
+        postfix = tokens[-2:] in ([('punct', '+')] * 2, [('punct', '-')] * 2)
+        if c == '/' and not postfix and _is_regex_context(prev_type, prev_text):
             text, i = _read_regex(code, i)
             tokens.append(('regex', text))
             prev_type = 'regex'
@@ -376,8 +389,8 @@ def minify_js(code):
     """Minify JS: strip comments, collapse whitespace.
 
     Correctly handles string literals, template literals (with ${} expressions),
-    and regex literals. Replaces `#` with `\\x23` inside strings/templates to
-    avoid URL fragment issues in bookmarklets.
+    and regex literals. Replaces `#` with `\\x23` inside strings, templates and
+    regex literals to avoid URL fragment issues in bookmarklets.
 
     Returns a `javascript:` URL string.
     """
@@ -388,7 +401,7 @@ def minify_js(code):
     for ttype, text in tokens:
         if ttype == 'comment':
             continue
-        if ttype == 'string':
+        if ttype in ('string', 'regex'):
             text = _escape_hash_in_string(text)
         elif ttype == 'template':
             text = _escape_hash_in_template(text)
@@ -406,21 +419,89 @@ def minify_js(code):
     return result
 
 
-# ─── Metadata ────────────────────────────────────────────────────────────────
+# ─── Bookmarklet URL ─────────────────────────────────────────────────────────
 
-def parse_metadata(content, filename):
+def encode_url(url):
+    """Write a `javascript:` URL the way Firefox stores it, so that a
+    bookmark made from it holds exactly this string: printable ASCII only,
+    everything else as the %XX of its UTF-8 bytes. A literal `%` becomes
+    `%25`, because Firefox decodes %XX before it runs the code."""
+    out = []
+    for c in url:
+        if c == '%':
+            out.append('%25')
+        elif ' ' <= c <= '~':
+            out.append(c)
+        else:
+            out.append(''.join(f'%{b:02X}' for b in c.encode('utf-8')))
+    return ''.join(out)
+
+
+def with_libs(script_id, raw, use):
+    """Put the shared snippets a bookmarklet names in `@use` in front of its
+    code, all inside one function: the code sees them, the page does not."""
+    if not use:
+        return raw
+    parts = []
+    for name in use:
+        lib = LIB_DIR / f'{name}.js'
+        if not lib.is_file():
+            fail(f"{script_id}: @use names '{name}', but there is no {lib.relative_to(ROOT)}")
+        parts.append(lib.read_text(encoding='utf-8'))
+    return '(function(){\n' + '\n;'.join(parts + [raw]) + '\n})();'
+
+
+def build_url(script_id, code, placeholder):
+    """Code of a bookmarklet → its URL, ending with the marker
+    `/*ddblm:<id>:<hash>[:<offset>]*/` (SPEC.md, sections 3-5)."""
+    try:
+        body = encode_url(minify_js(code))
+    except ValueError as e:
+        fail(f"{script_id}: {e}")
+    if '#' in body:
+        fail(f"{script_id}: '#' outside a string, a template literal or a "
+             f"regular expression would cut the URL short")
+    marker = f'/*ddblm:{script_id}:{hashlib.sha256(body.encode("ascii")).hexdigest()[:16]}'
+    if placeholder:
+        if body.count(placeholder) != 1:
+            fail(f"{script_id}: the token placeholder {placeholder} must occur "
+                 f"exactly once in the code, found {body.count(placeholder)}")
+        at = body.index(placeholder)
+        if body[at + len(placeholder):at + len(placeholder) + 1] not in ('"', "'", '`'):
+            fail(f"{script_id}: the token placeholder {placeholder} must end "
+                 f"a quoted string")
+        marker += f':{at}'
+    url = body + marker + '*/'
+    if len(url) > URL_MAX:
+        fail(f"{script_id}: the URL is {len(url)} characters, the limit is {URL_MAX}")
+    return url
+
+
+def check_syntax(bookmarklets):
+    """Run the built code through `node --check`, when there is a node. The
+    minifier joins the lines, so a statement that relied on its line break
+    instead of a semicolon breaks only in the built code."""
+    node = shutil.which('node')
+    if not node:
+        print("  Note: node not found, the built code is not syntax-checked")
+        return
+    for b in bookmarklets:
+        code = urllib.parse.unquote(b['url'][len('javascript:'):])
+        r = subprocess.run([node, '--check', '-'], input=code,
+                           capture_output=True, text=True)
+        if r.returncode:
+            error = next((l for l in r.stderr.splitlines()
+                          if re.match(r'\w*Error:', l)), 'syntax error')
+            fail(f"{b['id']}: the built code is not valid JavaScript: {error}")
+
+
+# ─── Sources ─────────────────────────────────────────────────────────────────
+
+def parse_metadata(content, script_id):
     """Parse `// @key: value` metadata from the first lines of a bookmarklet."""
-    meta = {
-        'id': filename,
-        'label': filename,
-        'desc': '',
-        'desc_en': '',
-        'icon': f"{filename}.svg",
-        'token': '',
-        'token_desc': '',
-        'token_desc_en': '',
-        'token_link': '',
-    }
+    meta = dict.fromkeys(
+        ('label', 'desc', 'desc_en', 'icon', 'use',
+         'token', 'token_desc', 'token_desc_en', 'token_link'), '')
     for line in content.splitlines():
         if not line.startswith('// @'):
             if line.strip() and not line.startswith('//'):
@@ -429,223 +510,263 @@ def parse_metadata(content, filename):
         parts = line[4:].split(':', 1)
         if len(parts) == 2:
             key = parts[0].strip().lower().replace('-', '_')
-            val = parts[1].strip()
-            if key in meta:
-                meta[key] = val
+            if key not in meta:
+                fail(f"{script_id}: unknown @{parts[0].strip()}")
+            meta[key] = parts[1].strip()
     return meta
 
 
-# ─── SVG / CSS Helpers ───────────────────────────────────────────────────────
+def read_sources():
+    """(id, text, metadata) of every `src/*.js`, in the order of the names."""
+    for path in sorted(SRC_DIR.glob('*.js')):
+        raw = path.read_text(encoding='utf-8')
+        yield path.stem, raw, parse_metadata(raw, path.stem)
+
+
+def load_bookmarklets():
+    """Every bookmarklet, checked against SPEC.md and built: its metadata
+    plus `id` and `url`."""
+    bookmarklets = []
+    for script_id, raw, meta in read_sources():
+        if not ID_RE.fullmatch(script_id):
+            fail(f"{script_id}.js: the file name must be [a-z0-9-]+.js")
+        for key in ('label', 'desc', 'icon'):
+            if not meta[key]:
+                fail(f"{script_id}: @{key} is required")
+        if '"' in meta['label'] or '\\' in meta['label']:
+            fail(f"{script_id}: @label must not contain \" or \\")
+        if meta['token'] and not PLACEHOLDER_RE.fullmatch(meta['token']):
+            fail(f"{script_id}: @token must look like __NAME__")
+        # Without its icon the bookmark would be an empty button: the CSS
+        # hides the title of every bookmarklet
+        if not (ICON_DIR / meta['icon']).is_file():
+            fail(f"{script_id}: @icon names {meta['icon']}, which is not in icons/")
+        use = [name.strip() for name in meta['use'].split(',') if name.strip()]
+        url = build_url(script_id, with_libs(script_id, raw, use), meta['token'])
+        bookmarklets.append({**meta, 'id': script_id, 'url': url})
+    return bookmarklets
+
+
+# ─── Build outputs ───────────────────────────────────────────────────────────
+
+def read_text(path):
+    return path.read_text(encoding='utf-8') if path.exists() else ''
+
 
 def get_template(name):
     tpl_path = TEMPLATES_DIR / name
     if not tpl_path.exists():
-        print(f"Error: Template '{name}' not found.", file=sys.stderr)
-        sys.exit(1)
-    with open(tpl_path, 'r', encoding='utf-8') as f:
-        return f.read()
+        fail(f"Template '{name}' not found.")
+    return read_text(tpl_path)
+
+
+def stamp(digest, old):
+    """Version of a build output, `YYYYMMDDHHMMSS (<digest>)`: the build
+    time in UTC, taken over from `old`, the last version, while the digest
+    of the content is the same."""
+    m = re.search(STAMP_RE, old)
+    if m and m.group(2) == digest:
+        return m.group(0)
+    return f"{datetime.now(timezone.utc):%Y%m%d%H%M%S} ({digest})"
 
 
 def encode_svg_for_css(filepath):
     """Encode SVG as a data URI for CSS `url(...)`."""
-    with open(filepath, 'r', encoding='utf-8') as f:
-        svg = f.read()
-    svg = re.sub(r'\s+', ' ', svg).strip()
+    svg = re.sub(r'\s+', ' ', read_text(filepath)).strip()
     encoded = urllib.parse.quote(svg, safe=" !'()*+,-./:;=?@_~")
     return f"url('data:image/svg+xml;charset=utf-8,{encoded}')"
 
 
-def read_svg_inline(filepath):
-    """Read SVG, strip XML declaration, return inline HTML."""
-    with open(filepath, 'r', encoding='utf-8') as f:
-        svg = f.read()
-    svg = re.sub(r'<\?xml.*?\?>', '', svg, flags=re.DOTALL)
-    svg = re.sub(r'<!DOCTYPE.*?>', '', svg, flags=re.DOTALL)
-    return svg.strip()
+# The toolbarbutton rule names the bookmarks toolbar: a bare one restyled
+# every button of the browser (toolbars, panels, menus).
+CSS_HEAD = '''/* Generated by BLM */
+
+#bhTooltip .places-tooltip-uri { visibility: hidden !important; max-height: 0px !important; margin: 0 !important; max-width: 0 !important; }
+#PlacesToolbarItems > toolbarbutton { margin: 1px !important; padding: 2px !important; }
+
+'''
+
+CSS_TAIL = '''
+
+/* Hide text labels (only these specific bookmarklet labels) */
+.bookmark-item:is(
+    {{LABELS}}
+) {
+    & .toolbarbutton-text { display: none !important; }
+    & image {
+        width: 0 !important; height: 0 !important;
+        padding: 0 0 16px 16px !important;
+        background-size: contain !important;
+        background-repeat: no-repeat !important;
+    }
+}
+
+#PlacesToolbarItems > toolbarseparator {
+    appearance: none !important;
+    background: transparent !important;
+    margin-inline: 1px !important;
+    display: flex !important;
+    align-items: center !important;
+    justify-content: center !important;
+}
+#PlacesToolbarItems > toolbarseparator::before {
+    content: "" !important;
+    display: block !important;
+    width: 1px !important;
+    height: 14px !important;
+    background-color: white !important;
+    mix-blend-mode: difference !important;
+    opacity: 0.5 !important;
+}
+'''
 
 
-def generate_css(rules, selectors):
-    """Generate userChrome.css content for Firefox bookmark panel."""
-    css = "/* Generated by BLM */\n\n"
-    css += (
-        "#bhTooltip .places-tooltip-uri {"
-        " visibility: hidden !important;"
-        " max-height: 0px !important;"
-        " margin: 0 !important;"
-        " max-width: 0 !important;"
-        " }\n"
-    )
-    # Only the bookmarks toolbar's buttons: a bare toolbarbutton rule
-    # restyled every button of the browser (toolbars, panels, menus).
-    css += "#PlacesToolbarItems > toolbarbutton { margin: 1px !important; padding: 2px !important; }\n\n"
-    css += "\n".join(rules)
-
-    if selectors:
-        css += "\n\n/* Hide text labels (only these specific bookmarklet labels) */\n"
-        css += ".bookmark-item:is(\n    " + ",\n    ".join(selectors) + "\n) {\n"
-        css += "    & .toolbarbutton-text { display: none !important; }\n"
-        css += "    & image {\n"
-        css += "        width: 0 !important; height: 0 !important;\n"
-        css += "        padding: 0 0 16px 16px !important;\n"
-        css += "        background-size: contain !important;\n"
-        css += "        background-repeat: no-repeat !important;\n"
-        css += "    }\n}\n"
-
-    css += "\n#PlacesToolbarItems > toolbarseparator {\n"
-    css += "    appearance: none !important;\n"
-    css += "    background: transparent !important;\n"
-    css += "    margin-inline: 1px !important;\n"
-    css += "    display: flex !important;\n"
-    css += "    align-items: center !important;\n"
-    css += "    justify-content: center !important;\n"
-    css += "}\n"
-    css += "#PlacesToolbarItems > toolbarseparator::before {\n"
-    css += '    content: "" !important;\n'
-    css += "    display: block !important;\n"
-    css += "    width: 1px !important;\n"
-    css += "    height: 14px !important;\n"
-    css += "    background-color: white !important;\n"
-    css += "    mix-blend-mode: difference !important;\n"
-    css += "    opacity: 0.5 !important;\n"
-    css += "}\n"
-    return css
+def generate_css(bookmarklets, icon_url):
+    """userChrome.css for the bookmarks toolbar: every bookmarklet shows its
+    icon, `icon_url(bookmarklet)`, in place of its title."""
+    icons = '\n'.join(
+        f'.bookmark-item[label="{b["label"]}"][scheme="javascript"] image '
+        f'{{ background-image: {icon_url(b)} !important; }}'
+        for b in bookmarklets)
+    labels = ',\n    '.join(f'[label="{b["label"]}"]' for b in bookmarklets)
+    return CSS_HEAD + icons + CSS_TAIL.replace('{{LABELS}}', labels)
 
 
 def stamp_css(css):
     """First line of the Firefox CSS: its version, for MyFox to read
-    without GitHub's API. The build time, kept while neither the CSS nor
-    an icon changes."""
+    without GitHub's API. It changes with the CSS or with an icon."""
     digest = hashlib.sha256(css.encode('utf-8'))
     for icon in sorted(ICON_DIR.glob('*.svg')):
         digest.update(icon.name.encode('utf-8') + b'\0' + icon.read_bytes())
-    content = digest.hexdigest()[:12]
-    stamp = datetime.now(timezone.utc).strftime('%Y%m%d%H%M%S')
+    old = read_text(CSS_BUILD_PATH).split('\n', 1)[0]
+    version = stamp(digest.hexdigest()[:12], old)
+    return css.replace("/* Generated by BLM */", f"/* Generated by BLM, version {version} */", 1)
+
+
+def load_published():
+    """The bookmarklets of the last `blm_bookmarklets.json`, by id, and its
+    version. That file is the only record of `previous_hashes` and
+    `previous_labels`, so an unreadable one stops the build."""
+    if not JSON_BUILD_PATH.exists():
+        return {}, ''
     try:
-        with open(CSS_BUILD_PATH, 'r', encoding='utf-8') as f:
-            m = re.match(r'/\* Generated by BLM, version (\d{14}) \(([0-9a-f]{12})\) \*/', f.readline())
-        if m and m.group(2) == content:
-            stamp = m.group(1)
-    except OSError:
-        pass
-    return css.replace("/* Generated by BLM */", f"/* Generated by BLM, version {stamp} ({content}) */", 1)
+        data = json.loads(read_text(JSON_BUILD_PATH))
+        return {b['id']: b for b in data['bookmarklets']}, data['version']
+    except (OSError, ValueError, KeyError, TypeError) as e:
+        fail(f"cannot read {JSON_BUILD_PATH}: {e!r}")
+
+
+def bookmarklets_json(bookmarklets):
+    """Content of `blm_bookmarklets.json` (SPEC.md, section 6). The history
+    of each bookmarklet is carried over from the last file; a changed label
+    joins `previous_labels`."""
+    old, old_version = load_published()
+    entries = []
+    for b in bookmarklets:
+        o = old.get(b['id'], {})
+        labels = [l for l in o.get('previous_labels', []) if l != b['label']]
+        if o.get('label', b['label']) != b['label']:
+            labels.append(o['label'])
+        entry = {'id': b['id'], 'label': b['label'], 'url': b['url']}
+        if b['token']:
+            entry['token'] = b['token']
+        entries.append({
+            **entry,
+            'previous_hashes': o.get('previous_hashes', []),
+            'previous_labels': labels,
+        })
+    digest = hashlib.sha256(
+        json.dumps(entries, sort_keys=True).encode('utf-8')).hexdigest()[:12]
+    return json.dumps(
+        {'version': stamp(digest, old_version), 'bookmarklets': entries},
+        indent=1, ensure_ascii=False) + '\n'
+
+
+def token_desc_html(desc, link):
+    """What the token is and where to get one, for a card of the gallery."""
+    desc_html = html.escape(desc)
+    if link:
+        link_html = (
+            f'<a href="{html.escape(link, quote=True)}" '
+            f'target="_blank" rel="noopener" class="token-link">'
+            f'<span data-i18n="getToken">Get token ↗</span></a>'
+        )
+        if not desc:
+            return link_html
+        desc_html += ' ' + link_html
+    return f'<span class="token-desc">{desc_html}</span>' if desc else ''
+
+
+def card_html(b, icon):
+    """Card of a bookmarklet in the gallery; `icon` is its CSS `url(...)`."""
+    label = html.escape(b['label'])
+    token_attr = token_section = ''
+    if b['token']:
+        token_attr = f' data-token="{b["token"]}"'
+        token_section = (
+            '<div class="token-section">'
+            '<input type="text" class="token-input" '
+            'placeholder="API token..." '
+            'data-i18n-placeholder="tokenPlaceholder" '
+            'autocomplete="off" spellcheck="false">'
+            f'<div data-lang="en" lang="en">'
+            f'{token_desc_html(b["token_desc_en"] or b["token_desc"], b["token_link"])}</div>'
+            f'<div data-lang="ru" lang="ru" hidden>'
+            f'{token_desc_html(b["token_desc"], b["token_link"])}</div>'
+            '</div>'
+        )
+    return (
+        f'        <div class="card">'
+        f'<a href="{html.escape(b["url"], quote=True)}" class="bookmarklet-link" '
+        f'data-label="{label}"{token_attr} title="Drag to toolbar">'
+        f'<div class="icon-box" style="background-image:{icon}"></div>'
+        f'<div class="card-title">{label}</div>'
+        f'</a>'
+        f'{token_section}'
+        f'<div class="card-body">'
+        f'<div data-lang="en" lang="en">{html.escape(b["desc_en"] or b["desc"])}</div>'
+        f'<div data-lang="ru" lang="ru" hidden>{html.escape(b["desc"])}</div>'
+        f'</div>'
+        f'</div>'
+    )
+
+
+def gallery_html(bookmarklets):
+    """`index.html`: self-contained, the icons inlined as data URIs. Its
+    date is kept while nothing else on the page changes, so that a build
+    without changes leaves the file as it is."""
+    icons = {b['id']: encode_svg_for_css(ICON_DIR / b['icon']) for b in bookmarklets}
+    css = generate_css(bookmarklets, lambda b: icons[b['id']])
+    page = (
+        get_template('index.html')
+        .replace('{{CARDS}}', "\n".join(card_html(b, icons[b['id']]) for b in bookmarklets))
+        .replace('{{CSS_CONTENT}}', html.escape(css, quote=False))
+    )
+    old = read_text(HTML_BUILD_PATH)
+    m = re.search(r': (\d{4}-\d\d-\d\d \d\d:\d\d)</footer>', old)
+    if m and page.replace('{{DATE}}', m.group(1)) == old:
+        return old
+    return page.replace('{{DATE}}', datetime.now().strftime("%Y-%m-%d %H:%M"))
 
 
 # ─── Build ───────────────────────────────────────────────────────────────────
 
 def cmd_build(args):
-    if not SRC_DIR.exists():
-        print("Nothing to build.")
-        return
+    bookmarklets = load_bookmarklets()
+    print(f"Building {len(bookmarklets)} scripts...")
+    check_syntax(bookmarklets)
+
+    # Everything is made before anything is written: the outputs are read
+    # for their last versions, and an error must not leave half a build
+    outputs = {
+        JSON_BUILD_PATH: bookmarklets_json(bookmarklets),
+        CSS_BUILD_PATH: stamp_css(generate_css(
+            bookmarklets, lambda b: f'url("panel-icons/{b["icon"]}")')),
+        HTML_BUILD_PATH: gallery_html(bookmarklets),
+    }
     DOCS_DIR.mkdir(exist_ok=True)
-
-    scripts = sorted(SRC_DIR.glob('*.js'))
-    print(f"Building {len(scripts)} scripts...")
-
-    cards_html = []
-    rules_file = []
-    rules_inline = []
-    selectors = []
-
-    for script in scripts:
-        with open(script, 'r', encoding='utf-8') as f:
-            raw = f.read()
-
-        meta = parse_metadata(raw, script.stem)
-        code_href = html.escape(minify_js(raw), quote=True)
-
-        # Icon
-        src_icon = ICON_DIR / meta['icon']
-        has_icon = src_icon.exists()
-        icon_style = ''
-
-        if has_icon:
-            data_uri = encode_svg_for_css(src_icon)
-            icon_style = f' style="background-image:{data_uri}"'
-            rules_file.append(
-                f'.bookmark-item[label="{meta["label"]}"][scheme="javascript"] image '
-                f'{{ background-image: url("panel-icons/{meta["icon"]}") !important; }}'
-            )
-            rules_inline.append(
-                f'.bookmark-item[label="{meta["label"]}"][scheme="javascript"] image '
-                f'{{ background-image: {data_uri} !important; }}'
-            )
-        else:
-            print(f"  Warning: icon missing for {meta['icon']}")
-
-        selectors.append(f'[label="{meta["label"]}"]')
-
-        label_esc = html.escape(meta['label'])
-        desc_esc = html.escape(meta['desc'])
-        desc_en_esc = html.escape(meta.get('desc_en') or meta['desc'])
-        token = meta.get('token', '')
-        token_desc = meta.get('token_desc', '')
-        token_desc_en = meta.get('token_desc_en', '') or token_desc
-        token_link = meta.get('token_link', '')
-
-        token_attr = f' data-token="{token}"' if token else ''
-        token_section = ''
-        if token:
-            token_link_html = (
-                '<span data-i18n="getToken">Get token ↗</span>'
-            )
-            def _token_desc_html(desc, link):
-                if desc:
-                    if link:
-                        return (
-                            f'<span class="token-desc">{html.escape(desc)} '
-                            f'<a href="{html.escape(link, quote=True)}" '
-                            f'target="_blank" rel="noopener" '
-                            f'class="token-link">{token_link_html}</a></span>'
-                        )
-                    return f'<span class="token-desc">{html.escape(desc)}</span>'
-                if link:
-                    return (
-                        f'<a href="{html.escape(link, quote=True)}" '
-                        f'target="_blank" rel="noopener" '
-                        f'class="token-link">{token_link_html}</a>'
-                    )
-                return ''
-            token_section = (
-                '<div class="token-section">'
-                '<input type="text" class="token-input" '
-                'placeholder="API token..." '
-                'data-i18n-placeholder="tokenPlaceholder" '
-                'autocomplete="off" spellcheck="false">'
-                f'<div data-lang="en" lang="en">{_token_desc_html(token_desc_en, token_link)}</div>'
-                f'<div data-lang="ru" lang="ru" hidden>{_token_desc_html(token_desc, token_link)}</div>'
-                '</div>'
-            )
-
-        cards_html.append(
-            f'        <div class="card">'
-            f'<a href="{code_href}" class="bookmarklet-link" '
-            f'data-label="{label_esc}"{token_attr} title="Drag to toolbar">'
-            f'<div class="icon-box"{icon_style}></div>'
-            f'<div class="card-title">{label_esc}</div>'
-            f'</a>'
-            f'{token_section}'
-            f'<div class="card-body">'
-            f'<div data-lang="en" lang="en">{desc_en_esc}</div>'
-            f'<div data-lang="ru" lang="ru" hidden>{desc_esc}</div>'
-            f'</div>'
-            f'</div>'
-        )
-
-    # Write CSS file (uses relative icon paths — for Firefox profile)
-    with open(CSS_BUILD_PATH, 'w', encoding='utf-8') as f:
-        f.write(stamp_css(generate_css(rules_file, selectors)))
-
-    # Write HTML (uses inline data-URI icons — self-contained)
-    web_css = generate_css(rules_inline, selectors)
-    tpl = get_template('index.html')
-    html_out = (
-        tpl
-        .replace('{{CARDS}}', "\n".join(cards_html))
-        .replace('{{CSS_CONTENT}}', html.escape(web_css, quote=False))
-        .replace('{{DATE}}', datetime.now().strftime("%Y-%m-%d %H:%M"))
-    )
-    with open(DOCS_DIR / 'index.html', 'w', encoding='utf-8') as f:
-        f.write(html_out)
+    for path, text in outputs.items():
+        path.write_text(text, encoding='utf-8')
 
     print("Build complete.")
 
@@ -653,50 +774,47 @@ def cmd_build(args):
 # ─── Source Management Commands ──────────────────────────────────────────────
 
 def cmd_list(args):
-    if not SRC_DIR.exists():
-        return
     print(f"{'FILE':<20} {'LABEL':<30} {'ICON'}")
     print("-" * 60)
-    for s in sorted(SRC_DIR.glob('*.js')):
-        with open(s, 'r', encoding='utf-8') as f:
-            meta = parse_metadata(f.read(), s.stem)
-        ico = "OK" if (ICON_DIR / meta['icon']).exists() else "MISSING"
-        print(f"{s.name:<20} {meta['label']:<30} {ico}")
+    for script_id, _, meta in read_sources():
+        ico = "OK" if (ICON_DIR / meta['icon']).is_file() else "MISSING"
+        print(f"{script_id + '.js':<20} {meta['label']:<30} {ico}")
+
+
+def source_path(name, exists):
+    """Path of the bookmarklet `name`, which must (or must not) exist."""
+    tgt = SRC_DIR / f"{name}.js"
+    if tgt.exists() != exists:
+        fail(f"{'Not found' if exists else 'Already exists'}: {tgt.name}")
+    return tgt
+
+
+def edit_source(tgt):
+    subprocess.call([get_config()['editor'], str(tgt)])
 
 
 def cmd_add(args):
-    if not args.name:
-        return
-    SRC_DIR.mkdir(exist_ok=True)
-    tgt = SRC_DIR / f"{args.name}.js"
-    if tgt.exists():
-        print(f"Already exists: {tgt.name}")
-        return
+    if not ID_RE.fullmatch(args.name):
+        fail("the name must be [a-z0-9-]+")
+    tgt = source_path(args.name, exists=False)
     label = input(f"Label [{args.name}]: ") or args.name
     desc = input("Desc: ")
     icon = input(f"Icon [{args.name}.svg]: ") or f"{args.name}.svg"
-    with open(tgt, 'w', encoding='utf-8') as f:
-        f.write(get_template('bookmarklet.js').format(label=label, desc=desc, icon=icon))
-    editor = get_config()['editor']
-    subprocess.call([editor, str(tgt)])
+    SRC_DIR.mkdir(exist_ok=True)
+    tgt.write_text(
+        get_template('bookmarklet.js').format(label=label, desc=desc, icon=icon),
+        encoding='utf-8')
+    edit_source(tgt)
 
 
 def cmd_edit(args):
-    tgt = SRC_DIR / f"{args.name}.js"
-    if not tgt.exists():
-        print(f"Not found: {tgt.name}")
-        return
-    editor = get_config()['editor']
-    subprocess.call([editor, str(tgt)])
+    edit_source(source_path(args.name, exists=True))
 
 
 def cmd_rm(args):
-    tgt = SRC_DIR / f"{args.name}.js"
-    if tgt.exists():
-        tgt.unlink()
-        print(f"Deleted: {tgt.name}")
-    else:
-        print(f"Not found: {tgt.name}")
+    tgt = source_path(args.name, exists=True)
+    tgt.unlink()
+    print(f"Deleted: {tgt.name}")
 
 
 # ─── Config Command ──────────────────────────────────────────────────────────
@@ -705,25 +823,23 @@ def cmd_config(args):
     raw = load_config()
     if args.action == 'print':
         print(json.dumps(get_config(), indent=4, ensure_ascii=False))
-    elif args.action == 'set':
-        if not args.key or not args.val:
-            print("Usage: blm config set <key> <val>")
-            return
-        if args.key not in DEFAULTS:
-            print(f"Unknown key '{args.key}'. Valid: {', '.join(DEFAULTS)}")
-            return
+        return
+    if args.key not in DEFAULTS:
+        fail(f"config {args.action} needs a key, one of: {', '.join(DEFAULTS)}")
+    if args.action == 'set':
+        if not args.val:
+            fail("Usage: blm config set <key> <val>")
         raw[args.key] = args.val
         save_config(raw)
         print(f"Set {args.key} = {args.val}")
     elif args.action == 'get':
-        print(get_config().get(args.key, ''))
-    elif args.action == 'reset':
-        if args.key in raw:
-            del raw[args.key]
-            save_config(raw)
-            print(f"Reset {args.key}")
-        else:
-            print(f"Key '{args.key}' not set")
+        print(get_config()[args.key])
+    elif args.key in raw:
+        del raw[args.key]
+        save_config(raw)
+        print(f"Reset {args.key}")
+    else:
+        print(f"Key '{args.key}' not set")
 
 
 # ─── Firefox Patch ───────────────────────────────────────────────────────────
@@ -758,9 +874,8 @@ def cmd_patchff(args):
     cfg = get_config()
     chrome = validate_ff_profile(cfg.get('ff_profile'))
     if not chrome:
-        print("Invalid profile (prefs.js not found)")
-        print(f"  Set with: blm config set ff_profile /path/to/profile")
-        return
+        fail("Invalid profile (prefs.js not found)\n"
+             "  Set with: blm config set ff_profile /path/to/profile")
     chrome.mkdir(parents=True, exist_ok=True)
     if not CSS_BUILD_PATH.exists():
         cmd_build(None)
@@ -784,18 +899,24 @@ def cmd_patchff(args):
 
 # ─── Git Commands ────────────────────────────────────────────────────────────
 
+def git(*args, check=True):
+    return subprocess.run(["git", *args], cwd=ROOT, check=check)
+
+
 def cmd_get(args):
-    subprocess.run(["git", "pull"], check=True)
+    git("pull")
 
 
 def cmd_put(args):
     cmd_build(None)
-    subprocess.run(["git", "add", "."], check=True)
-    if subprocess.run(["git", "status", "--porcelain"],
-                      capture_output=True).stdout.strip():
+    # Changes to tracked files, and new files only where the bookmarklets
+    # live: whatever else lies in the folder is not this command's to commit
+    git("add", "-u")
+    git("add", "src", "icons", "docs", "templates")
+    if git("diff", "--cached", "--quiet", check=False).returncode:
         m = args.message or input("Commit: ").strip() or "Update"
-        subprocess.run(["git", "commit", "-m", m], check=True)
-        subprocess.run(["git", "push"], check=True)
+        git("commit", "-m", m)
+        git("push")
     else:
         print("No changes")
 
@@ -819,7 +940,8 @@ def main():
     r.add_argument('name')
 
     c = sp.add_parser('config')
-    c.add_argument('action')
+    c.add_argument('action', nargs='?', default='print',
+                   choices=['print', 'set', 'get', 'reset'])
     c.add_argument('key', nargs='?')
     c.add_argument('val', nargs='?')
 

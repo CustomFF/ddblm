@@ -7,8 +7,10 @@
     if (window.__mdpick) { window.__mdpick(); return; }
 
     const T = /^ru\b/i.test(navigator.language)
-        ? { copy: "Копировать", save: "Сохранить", cancel: "Отмена", imgs: "С картинками", tabs: "Определять таблицы", n: "Выбрано: ", copied: "Скопировано", saved: "Сохранено", hint: "Клик: выбрать или снять блок" }
-        : { copy: "Copy", save: "Save", cancel: "Cancel", imgs: "With images", tabs: "Detect tables", n: "Selected: ", copied: "Copied", saved: "Saved", hint: "Click: pick or unpick a block" };
+        ? { copy: "Копировать", save: "Сохранить", cancel: "Отмена", imgs: "С картинками", tabs: "Определять таблицы",
+            n: "Выбрано: ", copied: "Скопировано", saved: "Сохранено", hint: "Клик: выбрать или снять блок" }
+        : { copy: "Copy", save: "Save", cancel: "Cancel", imgs: "With images", tabs: "Detect tables",
+            n: "Selected: ", copied: "Copied", saved: "Saved", hint: "Click: pick or unpick a block" };
 
     /* ---------- HTML → Markdown ---------- */
 
@@ -19,7 +21,8 @@
     let imgs = true, tabs = false;
 
     const clean = s => s.replace(/ {2,}/g, " ").replace(/[ \t]+\n/g, "\n").replace(/\n[ \t]+/g, "\n")
-        .replace(/(?:\\\n){2,}/g, "\n\n").replace(/\\\n(?=\n|$)/g, "\n").replace(/(^|\n)\\\n/g, "$1").replace(/\n{3,}/g, "\n\n").trim().replace(/\\$/, "");
+        .replace(/(?:\\\n){2,}/g, "\n\n").replace(/\\\n(?=\n|$)/g, "\n")
+            .replace(/(^|\n)\\\n/g, "$1").replace(/\n{3,}/g, "\n\n").trim().replace(/\\$/, "");
     const para = s => s ? "\n\n" + s + "\n\n" : "";
     const fence = (s, ch) => { let f = ch; while (s.includes(f)) f += ch[0]; return f; };
     const escText = s => s.replace(/[\\`*[\]<]/g, "\\$&").replace(/(^|\W)_|_(?=\W|$)/g, (m, p) => (p || "") + "\\_");
@@ -28,7 +31,8 @@
         const x = s.match(/^(\s*)([\s\S]*?)(\s*)$/);
         return x[2] ? x[1] + open + x[2] + close + x[3] : s;
     };
-    const visible = el => el.getAttribute("aria-hidden") !== "true" && (!el.checkVisibility || el.checkVisibility() || getComputedStyle(el).display === "contents");
+    const visible = el => el.getAttribute("aria-hidden") !== "true"
+        && (!el.checkVisibility || el.checkVisibility() || getComputedStyle(el).display === "contents");
     const url = u => u && !/^javascript:/i.test(u) ? u.replace(/[()\s]/g, encodeURIComponent) : "";
     const kids = el => [...(el.shadowRoot && !el.children.length ? el.shadowRoot : el).childNodes].map(md).join("");
     const inner = el => clean(kids(el));
@@ -36,7 +40,8 @@
     const codeBlock = el => {
         let lang = "";
         for (const e of [el, el.querySelector("code"), el.parentElement, el.getRootNode().host]) {
-            const m = e && e.getAttribute && ((e.getAttribute("class") || "").match(/(?:^|\s)(?:lang(?:uage)?-|highlight-source-|brush:\s*)([\w+#-]+)/) || [, e.getAttribute("data-lang") || e.getAttribute("data-language")]);
+            const m = e && e.getAttribute && ((e.getAttribute("class") || "").match(/(?:^|\s)(?:lang(?:uage)?-|highlight-source-|brush:\s*)([\w+#-]+)/)
+                || [, e.getAttribute("data-lang") || e.getAttribute("data-language")]);
             if (m && m[1]) { lang = m[1]; break; }
         }
         const text = el.innerText.replace(/\n$/, ""), f = fence(text, "```");
@@ -45,7 +50,8 @@
 
     const listItem = li => {
         const ol = li.parentElement && li.parentElement.tagName === "OL" && li.parentElement;
-        let marker = !ol ? "- " : (li.getAttribute("value") || +(ol.getAttribute("start") || 1) + [...ol.children].filter(c => c.tagName === "LI").indexOf(li)) + ". ";
+        let marker = !ol ? "- " : (li.getAttribute("value") || +(ol.getAttribute("start") || 1)
+            + [...ol.children].filter(c => c.tagName === "LI").indexOf(li)) + ". ";
         const box = li.querySelector(":scope > input[type=checkbox], :scope > p > input[type=checkbox]");
         if (box) marker += box.checked ? "[x] " : "[ ] ";
         /* nested lists stay tight; continuation lines are indented under the marker */
@@ -56,7 +62,8 @@
 
     const table = rows => {
         const grid = rows.filter(visible).map(r => cellsOf(r).flatMap(c =>
-            [inner(c).replace(/\n+/g, /^T[DH]$/.test(c.tagName) ? "<br>" : " ").replace(/\|/g, "\\|") || " ", ...Array(Math.max(0, (c.colSpan || 1) - 1)).fill(" ")]));
+            [inner(c).replace(/\n+/g, /^T[DH]$/.test(c.tagName) ? "<br>" : " ").replace(/\|/g, "\\|") || " ",
+                ...Array(Math.max(0, (c.colSpan || 1) - 1)).fill(" ")]));
         if (!grid.length) return "";
         const w = Math.max(...grid.map(r => r.length));
         const line = r => "| " + Array.from({ length: w }, (_, i) => r[i] || " ").join(" | ") + " |";
@@ -67,7 +74,8 @@
     const cellsOf = el => {
         if (el.cells) return [...el.cells];
         const cs = !tabs || el.run ? [] : [...el.children].filter(c => isBlockEl(c) && visible(c)), r = cs.map(c => c.getBoundingClientRect());
-        return cs.length > 2 && r.every((q, i) => !i || q.left >= r[i - 1].right - 1 && q.top < r[i - 1].bottom && q.bottom > r[i - 1].top) ? cs : null;
+        return cs.length > 2 && r.every((q, i) => !i || q.left >= r[i - 1].right - 1
+            && q.top < r[i - 1].bottom && q.bottom > r[i - 1].top) ? cs : null;
     };
     /* its header: the nearest row above, outside its own rows, with cells at the same x */
     const headOf = row => {
@@ -75,7 +83,8 @@
         const fits = e => (c => c && c.length === L.length && c.every((x, i) => Math.abs(x.getBoundingClientRect().left - L[i]) < 4))(cellsOf(e));
         let a = row;
         for (let i = 0; i < 4 && a.parentElement; i++) a = a.parentElement;
-        return [...a.querySelectorAll("*")].reverse().find(e => e.parentElement !== row.parentElement && e.compareDocumentPosition(row) & 4 && !e.contains(row) && fits(e)) || row;
+        return [...a.querySelectorAll("*")].reverse().find(e => e.parentElement !== row.parentElement
+            && e.compareDocumentPosition(row) & 4 && !e.contains(row) && fits(e)) || row;
     };
     const divTable = rows => { const h = headOf(rows[0]); return table(rows.includes(h) ? rows : [h, ...rows]); };
 
@@ -105,7 +114,8 @@
                 if (!src || /^data:/.test(src) && src.length > 2000) return imgs && el.alt ? escText(el.alt) : "";
                 return "![" + escText(el.alt || "").replace(/\n/g, " ") + "](" + src + ")";
             }
-            case "UL": case "OL": case "MENU": return para([...el.children].filter(c => c.tagName === "LI" && visible(c)).map(listItem).filter(Boolean).join("\n"));
+            case "UL": case "OL": case "MENU": return para([...el.children]
+                .filter(c => c.tagName === "LI" && visible(c)).map(listItem).filter(Boolean).join("\n"));
             case "LI": return para(listItem(el));
             case "BLOCKQUOTE": { const s = inner(el); return para(s && s.split("\n").map(l => l ? "> " + l : ">").join("\n")); }
             case "TABLE": return table([...el.rows]);
@@ -161,7 +171,8 @@
         const r = el.getBoundingClientRect();
         let p = el.parentElement;
         for (let q; p && p !== document.body && (q = p.getBoundingClientRect(),
-            Math.abs(q.left - r.left) < 1 && Math.abs(q.top - r.top) < 1 && Math.abs(q.width - r.width) < 1 && Math.abs(q.height - r.height) < 1); p = p.parentElement);
+            Math.abs(q.left - r.left) < 1 && Math.abs(q.top - r.top) < 1
+                && Math.abs(q.width - r.width) < 1 && Math.abs(q.height - r.height) < 1); p = p.parentElement);
         return p && p !== document.body && p !== document.documentElement ? p : null;
     };
 
@@ -203,7 +214,8 @@
         const take = n => {
             const el = n.nodeType === 3 ? n.parentElement : n;
             if (!el || !visible(el) || getComputedStyle(el).userSelect === "none") return;
-            if (n.nodeType === 3 ? n.nodeValue.slice(n === r.startContainer ? r.startOffset : 0, n === r.endContainer ? r.endOffset : undefined).trim()
+            if (n.nodeType === 3 ? n.nodeValue.slice(n === r.startContainer ? r.startOffset : 0,
+                n === r.endContainer ? r.endOffset : undefined).trim()
                 : withObjects && (n.tagName === "IMG" || n.shadowRoot)) out.push(n);
         };
         if (root.nodeType === 3) take(root);
@@ -217,7 +229,8 @@
         const a = q.cloneRange(), b = q.cloneRange();
         a.setEnd(r.startContainer, r.startOffset);
         b.setStart(r.endContainer, r.endOffset);
-        return !(r.compareBoundaryPoints(Range.START_TO_START, q) > 0 && items(a).length || r.compareBoundaryPoints(Range.END_TO_END, q) < 0 && items(b).length);
+        return !(r.compareBoundaryPoints(Range.START_TO_START, q) > 0 && items(a).length
+            || r.compareBoundaryPoints(Range.END_TO_END, q) < 0 && items(b).length);
     };
     const fromRange = (r, n) => {
         let b = blockOf(n);
@@ -226,12 +239,18 @@
         for (let p = b && parentOf(b); p && covers(r, p); p = parentOf(p)) b = p;
         return b;
     };
-    const toRange = c => { const r = document.createRange(); r.setStart(c.startContainer, c.startOffset); r.setEnd(c.endContainer, c.endOffset); return r; };
+    const toRange = c => {
+        const r = document.createRange();
+        r.setStart(c.startContainer, c.startOffset);
+        r.setEnd(c.endContainer, c.endOffset);
+        return r;
+    };
 
     const sel = getSelection();
     /* getRangeAt() breaks when an edge is inside a shadow root (GitHub's <relative-time>):
        getComposedRanges() lifts such edges to the host for picking, or keeps them exact, given the roots, for restoring */
-    const composed = shadowRoots => sel.getComposedRanges ? sel.getComposedRanges({ shadowRoots }) : Array.from({ length: sel.rangeCount }, (_, i) => sel.getRangeAt(i));
+    const composed = shadowRoots => sel.getComposedRanges ? sel.getComposedRanges({ shadowRoots })
+        : Array.from({ length: sel.rangeCount }, (_, i) => sel.getRangeAt(i));
     const saved = sel.rangeCount && (c => sel.direction === "backward"
         ? [c.endContainer, c.endOffset, c.startContainer, c.startOffset]
         : [c.startContainer, c.startOffset, c.endContainer, c.endOffset])(composed([...document.querySelectorAll("*")].map(e => {
@@ -302,7 +321,8 @@
     };
 
     /* every frame: a dark mask with holes for the picked blocks and the hovered one, plus their frames */
-    const PICKED = { fill: "rgba(26,115,232,.18)", stroke: "#1a73e8" }, HOVER = { fill: "rgba(26,115,232,.12)", stroke: "#fbbc04", "stroke-dasharray": "6 3" };
+    const PICKED = { fill: "rgba(26,115,232,.18)", stroke: "#1a73e8" },
+        HOVER = { fill: "rgba(26,115,232,.12)", stroke: "#fbbc04", "stroke-dasharray": "6 3" };
     let shown = "";
     const draw = () => {
         raf = requestAnimationFrame(draw);
@@ -330,7 +350,8 @@
 
     /* the page's own mouse handling is shut off by catching events on window first; the panel (inside host) is let through */
     const ac = new AbortController();
-    const on = (types, f) => types.split(" ").forEach(t => addEventListener(t, e => e.target === host || f(e), { capture: true, passive: false, signal: ac.signal }));
+    const on = (types, f) => types.split(" ").forEach(t => addEventListener(t, e => e.target === host || f(e),
+        { capture: true, passive: false, signal: ac.signal }));
     const kill = e => { e.preventDefault(); e.stopPropagation(); };
     on("mousemove", e => { mx = e.clientX; my = e.clientY; hover(); });
     on("mouseout", e => { if (!e.relatedTarget) { mx = -1; cur = null; } });
