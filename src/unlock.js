@@ -22,9 +22,12 @@
             }, true);
         });
         const s = document.createElement('style');
-        s.innerHTML = '*{user-select:text!important;-webkit-user-select:text!important;user-drag:auto!important;}';
+        s.textContent = '*{user-select:text!important;-webkit-user-select:text!important;user-drag:auto!important;}';
         document.body.appendChild(s);
     };
+
+    /* elements, not innerHTML: pages with Trusted Types (LinkedIn, Google) strip or reject HTML strings */
+    const box = (css, text) => { const e = document.createElement('div'); e.style.cssText = css; e.textContent = text; return e; };
 
     try {
         enableRightClick();
@@ -33,9 +36,9 @@
         d.style.cssText = 'position:fixed;top:15px;left:15px;z-index:2147483647;background:rgba(30,30,30,0.95);color:#fff;padding:15px;border-radius:6px;font-family:monospace;font-size:13px;box-shadow:0 4px 15px rgba(0,0,0,0.5);border:1px solid #444;text-align:left;cursor:pointer;min-width:180px;';
         
         if (blocksFound) {
-            d.innerHTML = '<div style="color:#4f9;font-weight:bold;margin-bottom:5px;">🔓 Успешно</div><div>Блокировки найдены<br>и удалены.</div>';
+            d.append(box('color:#4f9;font-weight:bold;margin-bottom:5px;', '🔓 Успешно'), box('white-space:pre-line;', 'Блокировки найдены\nи удалены.'));
         } else {
-            d.innerHTML = '<div style="color:#aaa;font-weight:bold;margin-bottom:5px;">🕊️ Чисто</div><div>Явных блокировок нет.<br><span style="font-size:10px;color:#666;">(Профилактика проведена)</span></div>';
+            d.append(box('color:#aaa;font-weight:bold;margin-bottom:5px;', '🕊️ Чисто'), box('', 'Явных блокировок нет.'), box('font-size:10px;color:#666;', '(Профилактика проведена)'));
         }
         
         document.body.appendChild(d);
