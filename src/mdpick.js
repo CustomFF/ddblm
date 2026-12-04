@@ -251,10 +251,26 @@
 
     /* ---------- UI ---------- */
 
-    const host = document.createElement("div");
+    /* the UI is built from elements: on pages with a Trusted Types default policy (LinkedIn) innerHTML loses its tags */
+    const make = (tag, props, ...children) => { const e = document.createElement(tag); Object.assign(e, props); e.append(...children); return e; };
+    const svgEl = (tag, attrs) => {
+        const e = document.createElementNS("http://www.w3.org/2000/svg", tag);
+        for (const k in attrs) e.setAttribute(k, attrs[k]);
+        return e;
+    };
+    const option = checked => make("input", { type: "checkbox", checked });
+
+    const host = make("div");
     host.style.cssText = "all:initial;position:fixed;inset:0;z-index:2147483647;pointer-events:none;";
     const root = host.attachShadow({ mode: "closed" });
-    root.innerHTML = `<style>
+    const mask = svgEl("path", { fill: "rgba(0,0,0,.4)", "fill-rule": "evenodd" }), frames = svgEl("g"), svg = svgEl("svg");
+    svg.append(mask, frames);
+    const count = make("div", { className: "n" }), cImgs = option(true), cTabs = option(false);
+    const [bCopy, bSave, bCancel] = [T.copy, T.save, T.cancel].map((t, i) => make("button", { className: i ? "" : "p" }, t));
+    const bar = make("div", { className: "bar" }, count,
+        make("label", {}, cImgs, T.imgs), make("label", {}, cTabs, T.tabs),
+        make("div", { className: "row" }, bCopy, bSave, bCancel), make("div", { className: "h" }, T.hint));
+    root.append(make("style", { textContent: `
         svg{position:fixed;inset:0;width:100%;height:100%;}
         .bar{position:fixed;top:12px;right:12px;pointer-events:auto;display:flex;flex-direction:column;gap:6px;background:#202124;color:#e8eaed;font:13px/1.3 system-ui,sans-serif;padding:10px;border-radius:8px;box-shadow:0 4px 16px rgba(0,0,0,.45);max-width:260px;}
         .row{display:flex;gap:6px;}
@@ -266,21 +282,9 @@
         .h{font-size:11px;opacity:.65;}
         label{display:flex;align-items:center;gap:6px;cursor:pointer;user-select:none;}
         input{margin:0;accent-color:#1a73e8;}
-    </style>
-    <svg><path fill="rgba(0,0,0,.4)" fill-rule="evenodd"/><g></g></svg>
-    <div class="bar">
-        <div class="n"></div>
-        <label><input type="checkbox" checked>${T.imgs}</label>
-        <label><input type="checkbox">${T.tabs}</label>
-        <div class="row"><button class="p">${T.copy}</button><button>${T.save}</button><button>${T.cancel}</button></div>
-        <div class="h">${T.hint}</div>
-    </div>`;
-    const $ = s => root.querySelector(s);
-    const [bCopy, bSave, bCancel] = root.querySelectorAll("button");
-    const bar = $(".bar"), svg = $("svg"), mask = $("path"), frames = $("g");
+    ` }), svg, bar);
     /* the page gets a crosshair cursor everywhere */
-    const cursor = document.createElement("style");
-    cursor.textContent = "*{cursor:crosshair!important}";
+    const cursor = make("style", { textContent: "*{cursor:crosshair!important}" });
     document.documentElement.append(host, cursor);
 
     let cur = null, mx = -1, my = -1, raf = 0;
@@ -298,13 +302,15 @@
     };
 
     /* every frame: a dark mask with holes for the picked blocks and the hovered one, plus their frames */
-    const PICKED = 'fill="rgba(26,115,232,.18)" stroke="#1a73e8"', HOVER = 'fill="rgba(26,115,232,.12)" stroke="#fbbc04" stroke-dasharray="6 3"';
+    const PICKED = { fill: "rgba(26,115,232,.18)", stroke: "#1a73e8" }, HOVER = { fill: "rgba(26,115,232,.12)", stroke: "#fbbc04", "stroke-dasharray": "6 3" };
+    let shown = "";
     const draw = () => {
         raf = requestAnimationFrame(draw);
-        let d = `M0,0H${innerWidth}V${innerHeight}H0z`, g = "";
+        let d = `M0,0H${innerWidth}V${innerHeight}H0z`;
+        const rects = [];
         const frame = (r, style, hole) => {
             if (hole) d += `M${r.left},${r.top}h${r.width}v${r.height}h${-r.width}z`;
-            g += `<rect x="${r.left}" y="${r.top}" width="${r.width}" height="${r.height}" stroke-width="2" ${style}/>`;
+            rects.push({ x: r.left, y: r.top, width: r.width, height: r.height, "stroke-width": 2, ...style });
         };
         for (const p of picked) {
             const r = p.isConnected && p.getBoundingClientRect();
@@ -312,12 +318,13 @@
         }
         if (cur && !picked.some(p => same(p, cur))) frame(cur.getBoundingClientRect(), HOVER, !picked.some(p => inside(cur, p)));
         mask.setAttribute("d", d);
-        if (frames.innerHTML !== g) frames.innerHTML = g;
+        const key = JSON.stringify(rects);
+        if (key !== shown) { shown = key; frames.replaceChildren(...rects.map(a => svgEl("rect", a))); }
     };
 
     const update = () => {
         const n = sorted().length;
-        $(".n").textContent = T.n + n;
+        count.textContent = T.n + n;
         bCopy.disabled = bSave.disabled = !n;
     };
 
@@ -358,7 +365,7 @@
         setTimeout(() => URL.revokeObjectURL(a.href), 10000);
     };
 
-    const result = () => { [imgs, tabs] = [...root.querySelectorAll("input")].map(c => c.checked); return toMarkdown(sorted()); };
+    const result = () => { [imgs, tabs] = [cImgs.checked, cTabs.checked]; return toMarkdown(sorted()); };
     bCopy.onclick = async () => { await copyText(result()); exit(T.copied); };
     bSave.onclick = () => { saveText(result()); exit(T.saved); };
     bCancel.onclick = () => exit();
