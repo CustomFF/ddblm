@@ -6,7 +6,7 @@
 (function() {
     const r = document.documentElement;
     const s = document.createElement("style");
-    s.innerHTML = "* { cursor: crosshair !important; }";
+    s.textContent = "* { cursor: crosshair !important; }";
     r.appendChild(s);
 
     const showToast = function(text, x, y, isError) {
